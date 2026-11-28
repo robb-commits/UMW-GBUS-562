@@ -246,3 +246,12 @@ apikey.txt
 # Agent login and sender allowlist (kept outside the repo; never commit a copy)
 Agent-Email.txt
 Agent-Allowlist.txt
+
+# Capstone: source PDFs, generated index and extracted text, and local answer logs stay local
+capstone/source-pdfs/
+capstone/index/
+capstone/logs/
+capstone/**/*.pdf
+
+# Capstone evaluation review logs (answers, sources and review decisions) stay local
+week-06/review-logs/

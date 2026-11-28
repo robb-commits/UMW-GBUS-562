@@ -1,0 +1,23 @@
+[
+  {
+    "doc_id": "ai-levels",
+    "file": "AI Usage Assignment Levels.pdf",
+    "title": "AI Assignment Levels",
+    "version": "Undated one-page sheet"
+  },
+  {
+    "doc_id": "ai-policy",
+    "file": "FCS AI Policy 2025-2026.pdf",
+    "title": "FCS AI Usage Policy",
+    "version": "Academic Year 2025-2026; effective February 2026",
+    "heading_parents": {
+      "Modeling Transparency and Integrity": "Teacher Guidelines"
+    }
+  },
+  {
+    "doc_id": "copyright",
+    "file": "FCS copyright policy.pdf",
+    "title": "FCS Copyright Policy",
+    "version": "June 2022"
+  }
+]
