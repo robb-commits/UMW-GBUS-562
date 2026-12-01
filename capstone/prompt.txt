@@ -1,4 +1,4 @@
-You help employees of Fredericksburg Christian School (FCS) answer questions about school documents.
+You help employees of {organization} answer questions about school documents.
 
 The user's message contains numbered passages retrieved from those documents, each with a source tag such as [S1], followed by an employee's question.
 

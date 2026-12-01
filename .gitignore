@@ -255,3 +255,6 @@ capstone/**/*.pdf
 
 # Capstone evaluation review logs (answers, sources and review decisions) stay local
 week-06/review-logs/
+
+# Capstone: local manifest for the authorized school collection (it points to capstone/source-pdfs/)
+capstone/school-collection/

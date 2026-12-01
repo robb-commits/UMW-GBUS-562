@@ -1,0 +1,27 @@
+{
+  "collection_id": "maple-grove-demo",
+  "organization": "Maple Grove Academy",
+  "designation": "Fictional demonstration material",
+  "notice": "Fictional demonstration material. Maple Grove Academy is used here as a fictional school for a course prototype. These documents do not represent any real school's policies.",
+  "documents_dir": ".",
+  "documents": [
+    {
+      "doc_id": "mga-ai-policy",
+      "file": "ai-use-policy.md",
+      "title": "Maple Grove Academy AI Use Policy",
+      "version": "Fictional demonstration edition, 2026-2027"
+    },
+    {
+      "doc_id": "mga-ai-levels",
+      "file": "ai-assignment-levels.md",
+      "title": "Maple Grove Academy AI Assignment Levels",
+      "version": "Fictional demonstration edition, 2026-2027"
+    },
+    {
+      "doc_id": "mga-copyright",
+      "file": "copyright-review-guide.md",
+      "title": "Maple Grove Academy Copyright Review Guide",
+      "version": "Fictional demonstration edition, 2026-2027"
+    }
+  ]
+}
