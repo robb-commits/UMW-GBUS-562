@@ -258,3 +258,6 @@ week-06/review-logs/
 
 # Capstone: local manifest for the authorized school collection (it points to capstone/source-pdfs/)
 capstone/school-collection/
+
+# Week 7 comparison session records (full answers, blocked guardrail text, review decisions) stay local
+week-07/runs/sessions/

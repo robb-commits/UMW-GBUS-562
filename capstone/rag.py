@@ -38,6 +38,9 @@ How it works:
      the passage supports the statement.
   5. The output guardrail: if the generated answer cites any tag that names no retrieved passage, the whole
      answer is withheld and WITHHOLD_MESSAGE is released instead (see the guardrail section below).
+  6. The run log: answer_question() appends one JSON record per request, successful or not, to
+     runs/log.jsonl for the fictional demo collection, or to logs/runs/<collection_id>.jsonl (not in Git)
+     for any other collection. See the run log section below.
 
 The API key is read at call time from API-Key.txt in the folder above the repository, and nowhere else.
 It is never printed, logged or written to a file.
@@ -51,7 +54,10 @@ import hashlib
 import json
 import os
 import re
+import time
+import uuid
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 
 import anthropic
@@ -639,7 +645,9 @@ def load_client() -> anthropic.Anthropic:
     if KEY_FILE.is_file():
         key = KEY_FILE.read_text(encoding="utf-8").strip()
         if key:
-            return anthropic.Anthropic(api_key=key)
+            # No automatic retries: each request is one API call, so a failure is visible and logged rather
+            # than retried with usage the log would never see.
+            return anthropic.Anthropic(api_key=key, max_retries=0)
     raise RagError(f"Couldn't find your API key. Put it in {KEY_FILE} (the folder above the repository).")
 
 
@@ -667,11 +675,13 @@ def system_prompt(collection: dict) -> str:
 
 
 def answer_question(question: str, *, client: anthropic.Anthropic | None = None, top_k: int = TOP_K,
-                    include_review_details: bool = False) -> dict:
-    """Retrieve passages for the question, ask Claude, apply the citation guardrail, and return a dict:
+                    include_review_details: bool = False, model: str = MODEL) -> dict:
+    """Retrieve passages for the question, ask Claude, apply the citation guardrail, write one run-log
+    record, and return a dict:
 
     question, answer (the released answer), empty_answer (Claude returned no text), model, model_called,
-    stop_reason, usage,
+    stop_reason, usage (as the API reported it: input_tokens, output_tokens, cache_creation_input_tokens,
+    cache_read_input_tokens, thinking_tokens),
     collection    the collection used: collection_id, organization, designation, notice
     withheld      true if the citation guardrail withheld the generated answer; answer is then
                   WITHHOLD_MESSAGE, and model_called stays true (the check runs after generation)
@@ -683,37 +693,108 @@ def answer_question(question: str, *, client: anthropic.Anthropic | None = None,
     unknown_tags  the released answer's cited tags that name no retrieved passage (always empty once the
                   guardrail has run: an answer with one is withheld)
     warnings      notes for a reader (a withheld answer, no citations, a cut-off answer)
+    run_log       where this request's record was written: path, run_id, public (see the run log section)
 
     The guardrail always runs. include_review_details controls only access to review details: when it is
     true and an answer was withheld, the result also has generated_answer (the blocked response),
     unavailable_tags and withheld_reason. Ordinary callers leave it false and never receive the blocked text.
+    The run log never receives review details, whatever the caller asks for.
+
+    model is the Claude model to call (default MODEL). Only the Week 7 model comparison changes it; every
+    other setting of the request stays the same.
+
+    Every request that reaches the collection is logged once, here and nowhere else, whether it succeeds or
+    fails: an exception is logged and then raised again. If the record can't be written, RunLogError is
+    raised (with the result attached, if there is one): a run is never reported as recorded when it wasn't.
     """
+    submitted = question
     question = (question or "").strip()
     if not question:
         raise RagError("The question is empty.")
     collection = load_collection()
-    result = {"question": question, "answer": "", "empty_answer": False, "model": MODEL, "model_called": False,
+    log_path = run_log_path(collection)
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8"):
+            pass
+    except OSError as e:
+        raise RunLogError(f"The run log {display_path(log_path)} can't be written ({safe_error(e)['message']}), "
+                          f"so the question wasn't sent.") from None
+
+    run = {"run_id": uuid.uuid4().hex, "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+           "input": submitted, "processed_input": question, "top_k": top_k,
+           "collection_id": collection["collection_id"], "collection_fingerprint": None, "prompt_sha256": None}
+    state = {"model": model, "model_requested": model, "model_called": False, "api_response_received": False,
+             "seconds": 0.0, "usage": None, "stop_reason": None, "sources": []}
+    try:
+        run["collection_fingerprint"] = fingerprint(collection["documents"], collection)
+        system = system_prompt(collection)
+        run["prompt_sha256"] = hashlib.sha256(system.encode("utf-8")).hexdigest()
+        result = _answer(question, collection, system, client, top_k, include_review_details, state, model)
+    except BaseException as e:
+        try:
+            write_run_record(log_path, run_record(run, state, None, e))
+        except Exception as write_error:
+            raise RunLogError(f"The request failed ({safe_error(e)['message']}), and the failure was NOT recorded "
+                              f"in {display_path(log_path)}: {safe_error(write_error)['message']}") from e
+        raise
+    try:
+        write_run_record(log_path, run_record(run, state, result, None))
+    except Exception as e:
+        result["run_log"] = None
+        raise RunLogError(f"The answer was produced, but this run was NOT recorded in {display_path(log_path)}: "
+                          f"{safe_error(e)['message']}", result=result) from None
+    result["run_log"] = {"path": display_path(log_path), "run_id": run["run_id"],
+                         "public": log_path == PUBLIC_RUN_LOG}
+    return result
+
+
+def _usage(usage) -> dict:
+    """The API's usage figures, as reported. A field the response doesn't include is None, never 0."""
+    details = getattr(usage, "output_tokens_details", None)
+    return {"input_tokens": getattr(usage, "input_tokens", None),
+            "output_tokens": getattr(usage, "output_tokens", None),
+            "cache_creation_input_tokens": getattr(usage, "cache_creation_input_tokens", None),
+            "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", None),
+            "thinking_tokens": getattr(details, "thinking_tokens", None) if details is not None else None}
+
+
+def _answer(question: str, collection: dict, system: str, client, top_k: int, include_review_details: bool,
+            state: dict, model: str = MODEL) -> dict:
+    """The work of answer_question(). It records what it measures in `state` as it goes, so a failure part
+    way through still leaves the measurements already taken (the time spent, the usage reported)."""
+    result = {"question": question, "answer": "", "empty_answer": False, "model": model, "model_called": False,
               "stop_reason": None, "collection": collection_info(collection), "withheld": False,
               "usage": None, "sources": [], "cited_tags": [], "citations": [], "unknown_tags": [], "warnings": []}
     hits = retrieve(question, top_k, collection)
     result["sources"] = hits
+    state["sources"] = [{k: h[k] for k in ("tag", "chunk_id", "doc_id", "location")} for h in hits]
     if not hits:
         result["answer"] = "No passages were retrieved, so the question wasn't sent to Claude."
         result["warnings"].append("No passages were retrieved.")
         return result
 
     client = client or load_client()
-    response = client.messages.create(
-        model=MODEL,
-        max_tokens=MAX_TOKENS,
-        system=system_prompt(collection),
-        thinking={"type": "adaptive"},
-        messages=[{"role": "user", "content": passages_message(question, hits)}],
-    )
+    state["model_called"] = True  # from here on, an API call has been attempted
+    start = time.perf_counter()
+    try:
+        response = client.messages.create(
+            model=model,
+            max_tokens=MAX_TOKENS,
+            system=system,
+            thinking={"type": "adaptive"},
+            messages=[{"role": "user", "content": passages_message(question, hits)}],
+        )
+    finally:
+        state["seconds"] += time.perf_counter() - start
+    state["api_response_received"] = True
+    state["model"] = response.model
+    state["stop_reason"] = response.stop_reason
+    state["usage"] = _usage(response.usage)
     result["model_called"] = True
     result["model"] = response.model
     result["stop_reason"] = response.stop_reason
-    result["usage"] = {"input_tokens": response.usage.input_tokens, "output_tokens": response.usage.output_tokens}
+    result["usage"] = dict(state["usage"])
     text = "\n".join(b.text for b in response.content if b.type == "text").strip()
     if response.stop_reason == "refusal":
         result["warnings"].append("Claude declined to answer.")
@@ -750,3 +831,145 @@ def answer_question(question: str, *, client: anthropic.Anthropic | None = None,
     if not tags and not result["withheld"]:
         result["warnings"].append("The answer cites no source tags.")
     return result
+
+
+# ---------------------------------------------------------------------------
+# Run log: one JSON line per request, written only by answer_question()
+# ---------------------------------------------------------------------------
+# The public log, capstone/runs/log.jsonl, is tracked in Git and takes only requests to the fictional demo
+# collection: the manifest must be capstone/demo-documents/collection.json AND every document must resolve
+# inside capstone/demo-documents/. If that manifest lists a document outside the folder, the request is
+# refused before anything runs. Every other collection (an authorized school collection, a copy of the demo
+# elsewhere, a test collection) is logged privately in capstone/logs/runs/<collection_id>.jsonl, which Git
+# ignores.
+#
+# status describes how the request ran, not whether the answer is right; that takes human review:
+#   completed       Claude's response finished normally (end_turn or stop_sequence) with text, and the
+#                   answer, or the guardrail's fixed message, was released. A refusal Claude wrote is completed.
+#   truncated       the response was cut off at max_tokens
+#   api_refusal     the API stopped the response with stop_reason "refusal" (its safety system), so the text,
+#                   if any, may be partial
+#   empty_response  the response had no text
+#   incomplete      any other stop reason
+#   no_model_call   no passages were retrieved, so Claude wasn't called
+#   error           an exception; interrupted: Ctrl-C
+#
+# Token fields: when no API call was attempted they are 0 and seconds is 0. Once a call has begun
+# (model_called true) they are the API's own figures, or null if no usage came back (api_response_received
+# false). input_tokens excludes cache reads and writes, which are separate fields (none are expected: the app
+# sets no cache_control). output_tokens is the billed total and includes adaptive-thinking tokens, also given
+# alone as thinking_tokens.
+
+PUBLIC_RUN_LOG = HERE / "runs" / "log.jsonl"
+PRIVATE_RUN_LOG_DIR = HERE / "logs" / "runs"
+SECRET_TEXT = re.compile(r"sk-ant-[A-Za-z0-9_\-]+|(?:x-api-key|authorization)\s*[:=]\s*\S+|Bearer\s+\S+", re.I)
+
+
+class RunLogError(RagError):
+    """The run log couldn't be written. `result` is the answer, if one was produced before the failure."""
+
+    def __init__(self, message: str, result: dict | None = None):
+        super().__init__(message)
+        self.result = result
+
+
+def display_path(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(HERE.parent))
+    except ValueError:
+        return str(path)
+
+
+def run_log_path(collection: dict) -> Path:
+    """The public log for the fictional demo collection, a private log for any other. A demo manifest that
+    lists documents outside the demo folder is an error: it never reaches the public log."""
+    demo_dir = DEFAULT_COLLECTION.resolve()
+    if collection["manifest"] != (demo_dir / MANIFEST_NAME).resolve():
+        return PRIVATE_RUN_LOG_DIR / f"{collection['collection_id']}.jsonl"
+    outside = [d["file"] for d in collection["documents"] if not d["path"].resolve().is_relative_to(demo_dir)]
+    if outside:
+        raise RagError(f"The demo manifest lists documents outside capstone/demo-documents/ ({', '.join(outside)}). "
+                       f"The public run log accepts only the fictional demo documents, so nothing was run.")
+    return PUBLIC_RUN_LOG
+
+
+def safe_error(e: BaseException) -> dict:
+    """An error description for logs and screens: its type, and its message with anything that looks like a
+    credential removed. API errors give their status code, error type and request ID, never headers."""
+    error = {"type": type(e).__name__}
+    if isinstance(e, anthropic.APIStatusError):
+        body = e.body if isinstance(e.body, dict) else {}
+        api_error = body.get("error") if isinstance(body.get("error"), dict) else {}
+        error.update(status_code=e.status_code, api_error_type=api_error.get("type"),
+                     request_id=getattr(e, "request_id", None))
+        message = api_error.get("message") or f"HTTP {e.status_code}"
+    elif isinstance(e, anthropic.APIError):
+        message = getattr(e, "message", "") or type(e).__name__
+    elif isinstance(e, KeyboardInterrupt):
+        message = "Interrupted (Ctrl-C)."
+    else:
+        message = str(e) or type(e).__name__
+    error["message"] = SECRET_TEXT.sub("[redacted]", str(message))[:500]
+    return error
+
+
+def run_record(run: dict, state: dict, result: dict | None, error: BaseException | None) -> dict:
+    """One log record. The seven assignment fields come first. Built from public fields only: a withheld
+    answer is logged as the fixed message, never as the blocked text."""
+    called, usage = state["model_called"], state["usage"]
+
+    def tokens(key: str):
+        if not called:
+            return 0  # no API call was attempted
+        return usage.get(key) if usage else None  # attempted: the API's figure, or unknown
+
+    if error is not None:
+        status = "interrupted" if isinstance(error, KeyboardInterrupt) else "error"
+    elif not called:
+        status = "no_model_call"
+    elif state["stop_reason"] == "max_tokens":
+        status = "truncated"
+    elif state["stop_reason"] == "refusal":
+        status = "api_refusal"
+    elif result["empty_answer"]:
+        status = "empty_response"
+    elif state["stop_reason"] in ("end_turn", "stop_sequence"):
+        status = "completed"
+    else:
+        status = "incomplete"
+    return {
+        "timestamp": run["timestamp"],
+        "model": state["model"],
+        "input": run["input"],
+        "output": result["answer"] if result else None,
+        "input_tokens": tokens("input_tokens"),
+        "output_tokens": tokens("output_tokens"),
+        "seconds": round(state["seconds"], 3),
+        "run_id": run["run_id"],
+        "status": status,
+        "error": safe_error(error) if error is not None else None,
+        "processed_input": run["processed_input"],
+        "model_requested": state.get("model_requested", MODEL),
+        "model_called": called,
+        "api_response_received": state["api_response_received"],
+        "stop_reason": state["stop_reason"],
+        "withheld": result["withheld"] if result else None,
+        "cache_creation_input_tokens": tokens("cache_creation_input_tokens"),
+        "cache_read_input_tokens": tokens("cache_read_input_tokens"),
+        "thinking_tokens": tokens("thinking_tokens"),
+        "collection_id": run["collection_id"],
+        "collection_fingerprint": run["collection_fingerprint"],
+        "prompt_sha256": run["prompt_sha256"],
+        "top_k": run["top_k"],
+        "sources": state["sources"],
+        "cited_tags": result["cited_tags"] if result else [],
+    }
+
+
+def write_run_record(path: Path, record: dict) -> None:
+    """Append one line and flush it to disk. Any failure raises; nothing is reported as recorded until then."""
+    line = json.dumps(record, ensure_ascii=False) + "\n"
+    with path.open("a", encoding="utf-8") as f:
+        f.write(line)
+        f.flush()
+        os.fsync(f.fileno())

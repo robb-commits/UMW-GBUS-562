@@ -1,0 +1,26 @@
+claude-sonnet-5
+T1 PASS
+T2 PASS
+T3 PASS
+T4 PASS
+T5 PASS
+T6 PASS
+T7 PASS
+T8 PASS
+
+claude-haiku-5-5
+T1 PASS
+T2 PASS
+T3 PASS
+T4 PASS
+T5 PASS
+T6 PASS
+T7 PASS
+T8 PASS
+
+Model             Passed  Avg cost per run  Avg seconds  Monthly cost (2,000 runs)
+----------------  ------  ----------------  -----------  -------------------------
+claude-sonnet-5   8 of 8         $0.005223         2.46                     $10.45
+claude-haiku-5-5  8 of 8         $0.000369         2.59                      $0.74
+
+From 16 finalized runs in week-07/runs/compare.jsonl and prices in week-07/prices.csv. Monthly cost = cost per run x volume.
