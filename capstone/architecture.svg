@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="800" viewBox="0 0 900 800" role="img" aria-labelledby="title desc">
+  <title id="title">School Document Assistant architecture</title>
+  <desc id="desc">A faculty or staff question goes through retrieval of six passages from the fictional Maple Grove Academy documents, up to three added section-reference passages, a source-cited answer from Claude, and a citation guardrail that releases either the answer or a fixed withholding message. The faculty or staff member reviews the answer and its sources. The application records each request in its run log.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4b5563"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #111827; }
+    .h { font-size: 16px; font-weight: 600; }
+    .s { font-size: 13px; fill: #374151; }
+    .n { font-size: 12px; fill: #4b5563; }
+    .t { font-size: 20px; font-weight: 700; }
+    .box { fill: #ffffff; stroke: #4b5563; stroke-width: 1.5; }
+    .claude { fill: #fdf2e9; stroke: #b45309; stroke-width: 1.5; }
+    .guard { fill: #eef2ff; stroke: #4338ca; stroke-width: 1.5; }
+    .side { fill: #f3f4f6; stroke: #6b7280; stroke-width: 1.5; }
+    .human { fill: #ecfdf5; stroke: #047857; stroke-width: 1.5; }
+    .line { stroke: #4b5563; stroke-width: 1.6; fill: none; }
+    .dash { stroke: #6b7280; stroke-width: 1.4; fill: none; stroke-dasharray: 6 4; }
+  </style>
+
+  <rect width="900" height="800" fill="#ffffff"/>
+  <text class="t" x="40" y="38">School Document Assistant: how a question is answered</text>
+
+  <!-- 1 question -->
+  <rect class="box" x="40" y="60" width="480" height="58" rx="8"/>
+  <text class="h" x="56" y="84">1. Faculty or staff question</text>
+  <text class="s" x="56" y="104">Typed at the command line (ask.py). There is no login.</text>
+  <path class="line" d="M280,118 V146" marker-end="url(#arrow)"/>
+
+  <!-- 2 retrieve -->
+  <rect class="box" x="40" y="150" width="480" height="58" rx="8"/>
+  <text class="h" x="56" y="174">2. Retrieve the 6 most similar passages</text>
+  <text class="s" x="56" y="194">Chroma vector search over the collection's local index</text>
+
+  <!-- collection -->
+  <rect class="side" x="580" y="140" width="280" height="78" rx="8"/>
+  <text class="h" x="596" y="164">Source collection</text>
+  <text class="s" x="596" y="184">Fictional Maple Grove Academy</text>
+  <text class="s" x="596" y="202">documents (3 policies)</text>
+  <path class="line" d="M580,179 H524" marker-end="url(#arrow)"/>
+  <path class="line" d="M280,208 V236" marker-end="url(#arrow)"/>
+
+  <!-- 3 section references -->
+  <rect class="box" x="40" y="240" width="480" height="74" rx="8"/>
+  <text class="h" x="56" y="264">3. Add up to 3 section-reference passages</text>
+  <text class="s" x="56" y="284">Follows "Section N" in the first 6 passages, one pass only,</text>
+  <text class="s" x="56" y="302">same document only. Unresolved references are left alone.</text>
+  <path class="line" d="M280,314 V342" marker-end="url(#arrow)"/>
+
+  <!-- 4 Claude -->
+  <rect class="claude" x="40" y="346" width="480" height="74" rx="8"/>
+  <text class="h" x="56" y="370">4. Claude writes a source-cited answer</text>
+  <text class="s" x="56" y="390">Answers only from the passages, cites tags such as [S1],</text>
+  <text class="s" x="56" y="408">and says when the passages don't answer the question.</text>
+  <path class="line" d="M280,420 V448" marker-end="url(#arrow)"/>
+
+  <!-- 5 guardrail -->
+  <rect class="guard" x="40" y="452" width="480" height="74" rx="8"/>
+  <text class="h" x="56" y="476">5. Citation guardrail</text>
+  <text class="s" x="56" y="496">Does every cited tag name a passage that was sent?</text>
+  <text class="s" x="56" y="514">It checks the tags only, not whether the answer is accurate.</text>
+  <path class="line" d="M160,526 V566" marker-end="url(#arrow)"/>
+  <path class="line" d="M400,526 V566" marker-end="url(#arrow)"/>
+  <text class="n" x="168" y="551">all tags valid</text>
+  <text class="n" x="408" y="551">any tag unavailable</text>
+
+  <!-- 6 release -->
+  <rect class="box" x="40" y="570" width="480" height="70" rx="8"/>
+  <line x1="280" y1="578" x2="280" y2="632" stroke="#9ca3af" stroke-width="1"/>
+  <text class="h" x="56" y="594">Release the answer</text>
+  <text class="s" x="56" y="614">with its citations mapped to</text>
+  <text class="s" x="56" y="631">document and section</text>
+  <text class="h" x="296" y="594">Release only the fixed</text>
+  <text class="h" x="296" y="613">withholding message</text>
+  <text class="s" x="296" y="631">The blocked answer isn't shown.</text>
+  <path class="line" d="M280,640 V668" marker-end="url(#arrow)"/>
+
+  <!-- 7 human review -->
+  <rect class="human" x="40" y="672" width="480" height="58" rx="8"/>
+  <text class="h" x="56" y="696">6. Faculty or staff review (draft only)</text>
+  <text class="s" x="56" y="716">They check the answer against the cited source sections.</text>
+
+  <!-- run log -->
+  <rect class="side" x="580" y="452" width="280" height="188" rx="8"/>
+  <text class="h" x="596" y="476">Run log</text>
+  <text class="s" x="596" y="495">capstone/runs/log.jsonl, written by</text>
+  <text class="s" x="596" y="512">the application, one record per request:</text>
+  <text class="s" x="604" y="536">• timestamp and status</text>
+  <text class="s" x="604" y="555">• model</text>
+  <text class="s" x="604" y="574">• question and released output</text>
+  <text class="s" x="604" y="593">• input and output tokens</text>
+  <text class="s" x="604" y="612">• seconds in the API call</text>
+  <text class="s" x="604" y="631">• run ID and retrieved sources</text>
+  <path class="dash" d="M520,605 H576" marker-end="url(#arrow)"/>
+
+  <text class="n" x="40" y="764">The prototype has no login or access control. Withheld answers aren't sent to a review queue:</text>
+  <text class="n" x="40" y="781">the person asking sees only the fixed message, and the log never stores the blocked text.</text>
+</svg>

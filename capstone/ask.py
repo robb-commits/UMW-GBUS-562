@@ -28,10 +28,15 @@ import rag
 def format_result(r: dict) -> str:
     r = rag.public_result(r)  # never show private review fields, even if a caller passes them
     out = header(r["collection"])
-    out += [f"Question: {r['question']}", "", f"Retrieved passages (top {len(r['sources'])}, Chroma embeddings):"]
+    initial = sum(1 for s in r["sources"] if not s.get("added_from"))
+    added = len(r["sources"]) - initial
+    out += [f"Question: {r['question']}", "",
+            f"Retrieved passages (top {initial}, Chroma embeddings"
+            + (f", plus {added} added by section reference):" if added else "):")]
     for s in r["sources"]:
+        via = f", added: {s['reference']} referenced in [{s['added_from']}]" if s.get("added_from") else ""
         out.append(f"  [{s['tag']}] {s['title']}, {s['location']} — {s['heading']}"
-                   f"   (chunk {s['chunk_id']}, similarity {s['similarity']:.3f})")
+                   f"   (chunk {s['chunk_id']}, similarity {s['similarity']:.3f}{via})")
     out += ["", f"Answer ({r['model']}):" if r["model_called"] else "Answer (Claude was not called):", "", r["answer"], ""]
     out.append(f"Withheld by the citation guardrail: {'yes' if r.get('withheld') else 'no'}")
     out.append("Citations:")
@@ -44,7 +49,9 @@ def format_result(r: dict) -> str:
     for w in r["warnings"]:
         out.append(f"Warning: {w}")
     if r["usage"]:
-        out.append(f"\nTokens: {r['usage']['input_tokens']} in, {r['usage']['output_tokens']} out.")
+        thinking = r["usage"].get("thinking_tokens")
+        out.append(f"\nTokens: {r['usage']['input_tokens']} in, {r['usage']['output_tokens']} out"
+                   + (f" (including {thinking} thinking)." if thinking is not None else "."))
     return "\n".join(out)
 
 
@@ -73,12 +80,18 @@ def show_chunks(selector: str, collection: dict) -> str:
     return "\n".join(out)
 
 
-def save(path: str | None, text: str) -> None:
+def save(path: str | None, text: str, info) -> None:
     if path:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text + "\n", encoding="utf-8")
-        print(f"\nSaved to {p}")
+        print(f"\nSaved to {p}", file=info)
+
+
+def recorded_line(r: dict) -> str:
+    """Shown only after the run-log record was written."""
+    log = r.get("run_log")
+    return f"Recorded in {log['path']} (run {log['run_id']})." if log else ""
 
 
 def main() -> None:
@@ -91,10 +104,15 @@ def main() -> None:
     parser.add_argument("--show-chunks", nargs="?", const="all", metavar="DOC[:N]",
                         help="Print the extracted chunks: all, a document ID (mga-ai-levels), or one Markdown "
                              "section or PDF page (mga-ai-levels:3).")
-    parser.add_argument("--json", action="store_true", help="Print the structured result as JSON.")
+    parser.add_argument("--json", action="store_true",
+                        help="Print the structured result as one JSON object (needs a question). Messages go to "
+                             "standard error.")
     parser.add_argument("--save", metavar="FILE", help="Also write the output to this file (e.g. capstone/logs/q1.txt).")
     parser.add_argument("--top-k", type=int, default=rag.TOP_K, help=f"Passages to retrieve (default {rag.TOP_K}).")
     args = parser.parse_args()
+    if args.json and (not args.question or args.show_chunks):
+        parser.error("--json needs a question, and can't be combined with --show-chunks.")
+    info = sys.stderr if args.json else sys.stdout  # with --json, standard output holds only the JSON object
 
     try:
         # Validate the selection now: an invalid collection is an error, never a switch to another one.
@@ -102,22 +120,38 @@ def main() -> None:
         if args.rebuild:
             report = rag.build_index(collection)
             print(f"Built the {report['collection_id']} index: {report['chunks']} chunks "
-                  f"({', '.join(f'{d}: {n}' for d, n in report['documents'].items())}).")
+                  f"({', '.join(f'{d}: {n}' for d, n in report['documents'].items())}).", file=info)
         if args.show_chunks:
             text = show_chunks(args.show_chunks, collection)
             print(text)
-            save(args.save, text)
+            save(args.save, text, info)
             return
         if args.rebuild and not args.question:
             return
         client = rag.load_client()
         outputs = []
 
-        def run(question: str) -> None:
-            result = rag.public_result(rag.answer_question(question, client=client, top_k=args.top_k))
-            text = json.dumps(result, indent=2, ensure_ascii=False) if args.json else format_result(result)
+        def show(result: dict) -> None:
+            result = rag.public_result(result)
+            if args.json:
+                text = json.dumps(result, indent=2, ensure_ascii=False)
+            else:
+                text = format_result(result)
+                if line := recorded_line(result):
+                    text += "\n" + line
             print(text)
             outputs.append(text)
+
+        def run(question: str) -> None:
+            try:
+                result = rag.answer_question(question, client=client, top_k=args.top_k)
+            except rag.RunLogError as e:
+                if e.result is not None:  # the answer exists, but its record wasn't written: show both
+                    show(e.result)
+                    if outputs:
+                        save(args.save, outputs[-1], info)
+                raise
+            show(result)
 
         if args.question:
             run(args.question)
@@ -126,11 +160,15 @@ def main() -> None:
                 run(question)
                 print()
         if outputs:
-            save(args.save, ("\n\n" + "=" * 70 + "\n\n").join(outputs))
-    except rag.RagError as e:
+            save(args.save, ("\n\n" + "=" * 70 + "\n\n").join(outputs), info)
+    except rag.RagError as e:  # including RunLogError: the run was not recorded
         sys.exit(f"Error: {e}")
     except anthropic.APIError as e:
-        sys.exit(f"Error from the Claude API: {getattr(e, 'message', e)}")
+        error = rag.safe_error(e)
+        sys.exit(f"Error from the Claude API ({error['type']}): {error['message']} "
+                 f"The failed request is recorded in the run log.")
+    except KeyboardInterrupt:
+        sys.exit("\nInterrupted.")
 
 
 def ask_input() -> str | None:

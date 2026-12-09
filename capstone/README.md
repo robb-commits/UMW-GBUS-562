@@ -1,9 +1,19 @@
 # School Document Assistant (capstone prototype)
 
-A command-line tool that helps school employees ask questions about school documents. It uses
-retrieval-augmented generation (RAG): it finds the passages most relevant to a question and asks Claude to
-answer from those passages only, citing the document and location (section or PDF page) of each one. If the
-retrieved passages don't establish an answer, Claude is told to say so.
+## What It Does
+
+Faculty and staff often need to interpret school policies on AI use, assignment levels and copyright. Finding
+the answer means searching long documents section by section, sometimes while a student or colleague waits.
+This prototype is a command-line reference assistant for school faculty and staff. Students are discussed in
+the policies, and questions about what the policies require of students are in scope, but students are not
+intended users. The prototype doesn't authenticate users or restrict access to faculty and staff: anyone who
+can run it can ask questions.
+
+It uses retrieval-augmented generation (RAG): it finds the passages most relevant to a question and asks
+Claude to answer from those passages only, citing the document and location (section or PDF page) of each
+one. If the retrieved passages don't establish an answer, Claude is told to say so. A citation guardrail
+withholds any answer that cites a passage that wasn't retrieved, and every request is recorded in a run log.
+Answers are drafts: the person asking checks them against the cited passages before relying on them.
 
 The public prototype uses a fictional collection: three documents for **Maple Grove Academy**, a fictional
 school. Every document, every answer and every passage sent to Claude is labeled:
@@ -14,19 +24,115 @@ school. Every document, every answer and every passage sent to Claude is labeled
 The long-term goal is an authorized deployment with a real school's documents. That collection is
 substituted with its own manifest (below); no code changes are needed.
 
+See also the [writeup](writeup.md) and the [failure analysis](failure-analysis.md).
+
+## Demo
+
+![How a question is answered: a faculty or staff question, retrieval of six passages from the fictional Maple Grove Academy documents, up to three section-reference passages, a source-cited answer from Claude, the citation guardrail, release of the answer or the fixed withholding message, and review by the faculty or staff member, with every request recorded in the run log](architecture.svg)
+
+[Watch or download the narrated demo (4:59)](demo.mp4)
+
+## How to Run
+
+You need Python 3 (the prototype was built with Python 3.13), Git, and an Anthropic API key.
+
+1. Clone the repository and create a virtual environment in it:
+
+   ```
+   git clone https://github.com/robb-commits/UMW-GBUS-562.git
+   cd UMW-GBUS-562
+   python3 -m venv .venv
+   .venv/bin/python -m pip install -r capstone/requirements.txt
+   ```
+
+   This installs `anthropic` (the Claude API), `chromadb` (the vector database), `pdfplumber` (PDF
+   reading) and `streamlit` (the local web page), at the versions in `capstone/requirements.txt`. On Windows, use `.venv\Scripts\python` in
+   place of `.venv/bin/python`.
+
+2. Put your Anthropic API key in a file named `API-Key.txt` in the folder that **contains** the repository
+   folder, outside the repository. For example, if you cloned into `~/code/UMW-GBUS-562`, the key goes in
+   `~/code/API-Key.txt`. The program reads it from there at run time, from nowhere else, and never prints
+   or saves it. Never put the key inside the repository.
+
+3. Ask a question, from the top of the repository. The tracked fictional Maple Grove Academy collection in
+   `capstone/demo-documents/` is used by default, so no other setup is needed:
+
+   ```
+   .venv/bin/python capstone/ask.py "A student asks whether they may brainstorm with AI when I have not specified an assignment level. What does the policy require?"
+   ```
+
+   The first run builds the collection's index in `capstone/index/`, and Chroma downloads its embedding
+   model (`all-MiniLM-L6-v2`) if it isn't already cached.
+
+Each question is a real, billed call to the Claude API, and each one is appended to the run log
+`capstone/runs/log.jsonl` (see [The run log](#the-run-log)).
+
+Other commands:
+
+```
+.venv/bin/python capstone/ask.py "Can I upload student names into an AI tool?"
+.venv/bin/python capstone/ask.py                          # ask several questions in a row
+.venv/bin/python capstone/ask.py "What does Level 2 mean?" --save capstone/logs/level-2.txt
+.venv/bin/python capstone/ask.py "..." --json             # the structured result, as JSON
+.venv/bin/python capstone/ask.py --show-chunks            # every extracted chunk
+.venv/bin/python capstone/ask.py --show-chunks mga-ai-levels:3   # one document, or one section (or PDF page)
+.venv/bin/python capstone/ask.py --rebuild                # rebuild the collection's index now
+.venv/bin/python capstone/ask.py --collection PATH "..."  # use another collection
+```
+
+Each answer starts with the collection's name and, for the fictional collection, its notice. Then it shows
+the retrieved passages, Claude's answer and its citations:
+
+- **Retrieved passages:** each one's source tag, document, location (section or PDF page), heading, chunk ID and similarity.
+- **Citations:** each cited tag mapped back to its document, version, location and heading.
+
+`--json` prints one JSON object and nothing else on standard output, so it can be parsed; it needs a question.
+The notice is inside the object (`collection.notice`), and messages and errors go to standard error.
+
+### Web page (local demonstration)
+
+`web.py` is a browser page for the same application: a faculty or staff member types a question, clicks
+**Ask**, and sees the released answer, its citations and the supporting source passages. It calls the same
+`answer_question()` as the command line, so retrieval, the prompt, the citation guardrail and the run log are
+identical. It always uses the fictional collection in `capstone/demo-documents/` and `claude-sonnet-5`.
+
+After the installation steps above, launch it from the top of the repository:
+
+```
+.venv/bin/python -m streamlit run capstone/web.py --server.address 127.0.0.1 --server.headless true --browser.gatherUsageStats false --client.showErrorDetails none --client.toolbarMode minimal
+```
+
+Then open <http://127.0.0.1:8501> in a browser on the same computer. Stop the server with Ctrl-C.
+
+- **Local only:** `--server.address 127.0.0.1` makes the server listen on this computer only. As an extra
+  safeguard, the page refuses to show the question form if it was started with another address; that check
+  doesn't change where the server listens. Don't deploy it or expose it to a network.
+- **No login:** the page doesn't authenticate users or restrict access to faculty and staff.
+- **Billed and logged:** each click of **Ask** with a non-empty question is one billed Claude API call and one
+  run-log record, exactly like the command line. Opening the page, typing and opening source passages make
+  no calls. A very fast double click can still send the question twice.
+- **Fictional questions only:** don't enter student names or other personal information.
+- **What it shows:** a withheld answer appears as the guardrail's fixed message with a short status line.
+  "Recorded in capstone/runs/log.jsonl (run …)" appears only after the application confirms the record was
+  written. If it can't confirm that, the page says so.
+
 ## Files
 
 | File | What it is |
 |---|---|
 | `rag.py` | The core: collections, PDF and Markdown extraction, chunking, the index, retrieval, and `answer_question()`. No terminal interaction. |
 | `ask.py` | The command line. It calls `rag.py` and prints or saves the results. |
+| `web.py` | The local Streamlit web page. It calls the same `rag.answer_question()` and shows the public result. |
 | `prompt.txt` | The system prompt sent to Claude. `{organization}` is filled in from the collection's manifest. |
 | `demo-documents/` | The fictional Maple Grove Academy collection: `collection.json` and three Markdown documents. Tracked in Git. |
 | `sources.json` | Historical: the Week 6 school document list. No longer read by the code; kept unchanged as a record. |
 | `school-collection/` | Optional, local: a manifest for an authorized school collection. **Not in Git.** |
 | `source-pdfs/` | Optional, local: school PDFs. **Not in Git.** |
 | `index/` | Generated: one folder per collection, `index/<collection_id>/`, with the Chroma index and `chunks.jsonl` (the extracted text). **Not in Git.** |
-| `logs/` | Answer logs you save with `--save`. **Not in Git.** |
+| `requirements.txt` | The application's direct dependencies, at the versions in the working `.venv`. |
+| `failure-analysis.md` | Failures found in review, their causes, and the changes made in response. |
+| `runs/log.jsonl` | **The public run log**: one record per request to the fictional demo collection, written only by the application. Tracked in Git. Created by the first real request. |
+| `logs/` | Answer logs you save with `--save`, and private run logs for other collections (`logs/runs/`). **Not in Git.** |
 
 ## The demonstration collection
 
@@ -90,24 +196,8 @@ The `.gitignore` keeps `capstone/school-collection/`, `capstone/source-pdfs/` an
 The Week 6 evaluator (`week-06/evaluate_capstone.py`) was written for the school documents: its rules name
 their document IDs and PDF pages. Run with the default, it would use the fictional collection, and those
 rules would not apply. To rerun it against the school collection, select that collection with
-`CAPSTONE_COLLECTION`. Its recorded reports in `week-06/runs/` are unaffected.
-
-## Setup
-
-1. Use the repository's virtual environment. It already has everything needed: `anthropic`, `chromadb`
-   and `pdfplumber`. From the top of the repository:
-
-   ```
-   .venv/bin/python -m pip install anthropic chromadb pdfplumber   # only if they're missing
-   ```
-
-   Chroma downloads its embedding model (`all-MiniLM-L6-v2`) the first time it builds an index, if it
-   isn't already cached.
-
-2. Put your Anthropic API key in `API-Key.txt` in the folder that contains the repository, outside the
-   repository. The program reads it from there at run time, from nowhere else, and never prints or saves it.
-
-The demonstration collection needs no other setup.
+`CAPSTONE_COLLECTION`. Its recorded reports in `week-06/runs/` are unaffected. Its requests are logged
+like any other (see the run log), in the private log for the school collection.
 
 ## Source document requirements
 
@@ -137,28 +227,92 @@ Both:
   contents), any document's contents, or the extraction code version change. Each chunk records its file's
   SHA-256 checksum.
 
-## Running it
+## The run log
 
-From the top of the repository:
+Every question the application answers appends one JSON record (one line) to a run log. The record is
+written by `answer_question()` in `rag.py`, and nowhere else, so a request through `ask.py` or through other
+code (such as the evaluator) is logged once. `--rebuild` and `--show-chunks` answer no question and write
+nothing. Records are only appended: earlier records, including failures, are never changed.
 
-```
-.venv/bin/python capstone/ask.py "Can I upload student names into an AI tool?"
-.venv/bin/python capstone/ask.py                          # ask several questions in a row
-.venv/bin/python capstone/ask.py "What does Level 2 mean?" --save capstone/logs/level-2.txt
-.venv/bin/python capstone/ask.py "..." --json             # the structured result, as JSON
-.venv/bin/python capstone/ask.py --show-chunks            # every extracted chunk
-.venv/bin/python capstone/ask.py --show-chunks mga-ai-levels:3   # one document, or one section (or PDF page)
-.venv/bin/python capstone/ask.py --rebuild                # rebuild the collection's index now
-.venv/bin/python capstone/ask.py --collection PATH "..."  # use another collection
-```
+### Public and private logs
 
-Each answer starts with the collection's name and, for the fictional collection, its notice. Then it shows
-the retrieved passages, Claude's answer and its citations:
+| Log | Which requests | In Git |
+|---|---|---|
+| `capstone/runs/log.jsonl` | Requests to the fictional demo collection only | Yes: the capstone's required log |
+| `capstone/logs/runs/<collection_id>.jsonl` | Requests to any other collection: an authorized school collection, a copy of the demo elsewhere, a test collection | No |
 
-- **Retrieved passages:** each one's source tag, document, location (section or PDF page), heading, chunk ID and similarity.
-- **Citations:** each cited tag mapped back to its document, version, location and heading.
+A request goes to the public log only if the manifest is `capstone/demo-documents/collection.json` **and**
+every document it lists resolves inside `capstone/demo-documents/` (symbolic links are followed). If that
+manifest lists a document outside the folder, the request is refused before anything runs, and nothing is
+logged. An invalid collection or an empty question is refused before logging too.
 
-`--json` output includes the notice in its `collection` field.
+### Fields
+
+The assignment's seven fields come first:
+
+| Field | Value |
+|---|---|
+| `timestamp` | When the request started, in UTC (`+00:00`) |
+| `model` | The model the API reported in its response. Without a response, the model requested. |
+| `input` | The question exactly as submitted. `processed_input` is the text actually used, with surrounding whitespace removed. |
+| `output` | The released answer: the guardrail's fixed message if it withheld the answer. `null` after an error. |
+| `input_tokens`, `output_tokens` | The API's reported usage (see token accounting below) |
+| `seconds` | Time spent in the Claude API call(s) for this request, added together, measured by the application |
+
+Then: `run_id`, `status`, `error` (type, message, and for API errors the HTTP status, error type and
+request ID), `processed_input`, `model_requested`, `model_called`, `api_response_received`, `stop_reason`,
+`withheld`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `thinking_tokens`, `collection_id`,
+`collection_fingerprint` (the index fingerprint), `prompt_sha256` (of the system prompt actually sent),
+`top_k`, `sources` (each retrieved passage's tag, chunk ID, document ID and location, plus `added_from` for a
+passage added by section reference) and `cited_tags`.
+
+The log never holds a withheld answer's blocked text or the evaluator's review details, and never holds the
+API key: error messages are reduced to safe descriptions, with anything that looks like a key removed.
+
+### Status
+
+`status` describes how the request **ran**. It says nothing about whether the answer is correct, complete
+or useful: that takes a person's review.
+
+| `status` | Meaning |
+|---|---|
+| `completed` | Claude's response finished normally (stop reason `end_turn` or `stop_sequence`) with text, and an answer, or the guardrail's fixed message, was released. An answer in which Claude declines is `completed`. |
+| `truncated` | The response was cut off at the length limit (`max_tokens`). |
+| `api_refusal` | The API itself stopped the response (stop reason `refusal`); any text may be partial. |
+| `empty_response` | The response contained no text. |
+| `incomplete` | Any other stop reason. |
+| `no_model_call` | No passages were retrieved, so Claude wasn't called. |
+| `error` / `interrupted` | An exception (an API error, a timeout, a retrieval failure), or Ctrl-C. The exception is raised again after logging. |
+
+The assignment's runs are the public records with status `completed`, for **at least ten different
+questions**, each one reviewed by a person. Repeats and failed runs stay in the log; they are part of the
+failure-and-fix record. A failed run and its rerun have the same `input`, and different `run_id`s and
+timestamps.
+
+### Token accounting
+
+- **No API call attempted** (no passages, a missing key, a retrieval error): `input_tokens` and
+  `output_tokens` are `0`, `seconds` is `0`, and `model_called` is `false`.
+- **A call began but no usage came back** (an API error, a timeout, Ctrl-C): `model_called` is `true`,
+  `api_response_received` is `false`, and the token fields are `null` (unknown, never guessed or shown as 0).
+- **A response came back:** every token field is the API's own figure, kept even if a later step fails.
+  A usage field the response doesn't include is `null`.
+- `input_tokens` counts input that was neither read from nor written to the prompt cache. Cache reads and
+  writes are reported separately (`cache_read_input_tokens`, `cache_creation_input_tokens`) because they are
+  priced differently. Total input is the sum of the three. The application sets no `cache_control`, so no
+  caching is expected.
+- `output_tokens` is the billed output total, and **includes the model's internal reasoning** (adaptive
+  thinking), which `thinking_tokens` reports on its own. So `output_tokens` is usually much larger than the
+  answer text.
+- **No hidden retries:** the API client is created with `max_retries=0`, so each request is one API call
+  and every call's usage or failure is in the log. Rerunning a failed question is a new, visible request.
+
+### If the log can't be written
+
+The application opens the log for appending before calling Claude. If that fails, the question isn't sent.
+If writing the record fails afterwards, the answer is shown but the command exits with an error saying the
+run was **not** recorded, and no "Recorded in" line is printed. A successful write is confirmed with
+`Recorded in capstone/runs/log.jsonl (run <run_id>)`, and `--json` output includes `run_log`.
 
 A citation shows where a statement claims to come from. It doesn't prove that the passage supports the statement: check that against the passage.
 
@@ -210,15 +364,32 @@ result = answer_question("What questions should I ask to determine if my use is 
 | `model` | The model that answered. |
 | `collection` | The collection used: ID, organization, designation and notice. |
 | `withheld` | Whether the citation guardrail withheld the generated answer. |
-| `sources` | The retrieved passages: tag, chunk ID, document ID, title, version, file, checksum, page (PDF only), location, designation, heading, similarity, text. |
+| `sources` | The retrieved passages: tag, chunk ID, document ID, title, version, file, checksum, page (PDF only), location, designation, heading, similarity, text. The first `top_k` come from the vector search; any after them were added by section reference and also have `added_from` and `reference` ("Section N"). |
 | `cited_tags` | The tags the answer cites. |
 | `citations` | The cited tags that name a retrieved passage, with their document and location. |
 | `unknown_tags` | Cited tags that name no retrieved passage. |
 | `warnings` | Notes such as unknown tags, an answer with no citations, or a cut-off answer. |
-| `stop_reason`, `usage` | The API's stop reason and token counts. |
+| `stop_reason`, `usage` | The API's stop reason and token counts (input, output, cache read and write, thinking). |
+| `run_log` | Where this request's record was written: `path`, `run_id`, and `public`. |
 
-Nothing is printed and no session starts.
+Nothing is printed and no session starts. The request is logged (see the run log).
 
 ## How retrieval works
 
 Each Markdown section, or each section of each PDF page, becomes one chunk. Its indexed text starts with the document title and the section's headings. The chunks are embedded with Chroma's built-in model and stored in a local Chroma database under `index/<collection_id>/`: files on disk, no server. Each collection has its own index, so one collection's passages never appear in another's results. A question retrieves the 6 most similar chunks, which go to Claude as passages tagged `[S1]` to `[S6]`, each with its document, version, location, section and (for the fictional collection) its designation.
+
+**Section references.** A retrieved passage can name another part of its own document, as the copyright guide's Section 1 does for the sections covering each factor. Vector search can miss such a section when its wording is far from the question's. So after the first 6 results, the application makes one pass over their text for explicit "Section N" references and adds the missing sections:
+- only from the same document, in the selected collection's own index
+- at most 3 chunks in all, in order of first reference, each section once, skipping sections already present
+- never recursively: an added passage's own references aren't followed
+- an unresolved reference is left alone, and no section text is ever invented
+
+Added passages are tagged `[S7]`, `[S8]`, … with the same citation metadata, so the citation guardrail checks them like any other. In results and in the run log's `sources` they carry `added_from` (the tag of the passage that referenced them). The first 6 results, their order and their tags don't change.
+
+Limits:
+- Only the exact form "Section N" is read, not "Sections 2 and 3", "section 3" or "§3".
+- A reference naming another document is still looked up in the referring passage's own document.
+- PDF passages have page locations, so their references don't resolve.
+- Added passages can be unrelated to the question, which means more input tokens and possible distraction.
+
+See [failure-analysis.md](failure-analysis.md).

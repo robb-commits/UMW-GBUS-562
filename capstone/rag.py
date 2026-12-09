@@ -33,7 +33,9 @@ How it works:
      when the manifest's location or contents, any document's contents, or the extraction code change.
   4. For a question, the TOP_K most similar chunks are sent to Claude as passages tagged [S1], [S2], ...,
      with the system prompt in prompt.txt ({organization} filled in from the manifest). Each passage
-     carries the collection's designation, if it has one. The program maps the tags Claude cites back to
+     carries the collection's designation, if it has one. Then, in one pass, explicit "Section N" references
+     in those passages add up to MAX_REFERENCE_CHUNKS more chunks from the same document (S7, S8, ...; see
+     section_references()). The program maps the tags Claude cites back to
      document and location. A valid tag shows where a statement claims to come from; it doesn't show that
      the passage supports the statement.
   5. The output guardrail: if the generated answer cites any tag that names no retrieved passage, the whole
@@ -585,6 +587,73 @@ def retrieve(question: str, top_k: int = TOP_K, collection: dict | None = None) 
     return hits
 
 
+# Section-reference expansion. A retrieved passage may point to another part of its own document ("the nature
+# of the work (Section 3)"). Vector search can miss that section when its wording is far from the question's,
+# even though the document itself says where the rest of the answer is. After the initial top_k results:
+#   - one pass over the initial passages, in rank order, reading explicit "Section N" references in their text;
+#     an added passage's own references are never followed (no recursion)
+#   - a reference resolves only to chunks of the SAME document, in the selected collection's own index, whose
+#     location is "Section N" (Markdown sections). A PDF has page locations, so its references don't resolve.
+#   - a section already represented among the initial passages is not added again, and each section is
+#     considered once (deduplicated), in order of first reference
+#   - at most MAX_REFERENCE_CHUNKS chunks are added in all, in that order; a multi-chunk section is added in
+#     chunk-ID order and can be cut short by the limit
+#   - an unresolved reference (no such section in that document) is left alone; nothing is ever written in
+#     place of a section's text
+# Added passages get the next tags (S7, S8, ...), the same citation metadata as any passage, their real
+# similarity to the question (computed the same way, for display only), and added_from / reference naming
+# the passage and reference that brought them in. The initial results, their order and tags never change.
+# Limits: only the exact form "Section N" is read (not "Sections 2 and 3", "section 3" or "§3"), and a
+# reference that names another document ("Section 2 of the Assignment Levels document") is still looked up
+# in the referring passage's own document.
+MAX_REFERENCE_CHUNKS = 3
+SECTION_REFERENCE = re.compile(r"\bSection (\d+(?:\.\d+)*)\b")
+
+
+def section_references(question: str, hits: list[dict], collection: dict,
+                       limit: int = MAX_REFERENCE_CHUNKS) -> list[dict]:
+    """Chunks to add after the initial hits for the sections those hits explicitly reference (see above)."""
+    if not hits or limit <= 0:
+        return []
+    doc_ids = {d["doc_id"] for d in collection["documents"]}
+    present = {(h["doc_id"], h["location"]) for h in hits}
+    have = {h["chunk_id"] for h in hits}
+    wanted, seen = [], set(present)
+    for h in hits:
+        if h["doc_id"] not in doc_ids:
+            continue
+        for number in SECTION_REFERENCE.findall(h["text"]):
+            key = (h["doc_id"], f"Section {number}")
+            if key not in seen:
+                seen.add(key)
+                wanted.append((key, h["tag"]))
+    if not wanted:
+        return []
+    index = _index(collection)
+    added: list[dict] = []
+    for (doc_id, location), from_tag in wanted:
+        if len(added) >= limit:
+            break
+        found = index.get(where={"$and": [{"doc_id": doc_id}, {"location": location}]}, include=["metadatas"])
+        ids = sorted(i for i, m in zip(found["ids"], found["metadatas"])
+                     if i not in have and m.get("doc_id") == doc_id and m.get("location") == location)
+        if not ids:
+            continue  # unresolved: left alone
+        ids = ids[:limit - len(added)]
+        res = index.query(query_texts=[question], ids=ids, n_results=len(ids), include=["metadatas", "distances"])
+        scored = {i: (m, d) for i, m, d in zip(res["ids"][0], res["metadatas"][0], res["distances"][0])}
+        for chunk_id in ids:
+            meta, dist = scored[chunk_id]
+            n = len(hits) + len(added) + 1
+            added.append({"tag": f"S{n}", "rank": n, "chunk_id": chunk_id, "similarity": round(1 - dist, 4),
+                          **{k: meta[k] for k in ("doc_id", "title", "version", "file", "sha256", "location",
+                                                  "heading", "section_path", "text")},
+                          "page": meta.get("page"), "designation": meta.get("designation"),
+                          "added_from": from_tag, "reference": location})
+            have.add(chunk_id)
+    return added
+
+
 # ---------------------------------------------------------------------------
 # Answering
 # ---------------------------------------------------------------------------
@@ -686,7 +755,9 @@ def answer_question(question: str, *, client: anthropic.Anthropic | None = None,
     withheld      true if the citation guardrail withheld the generated answer; answer is then
                   WITHHOLD_MESSAGE, and model_called stays true (the check runs after generation)
     sources       the retrieved passages: tag, rank, chunk_id, doc_id, title, version, file, sha256, page
-                  (None for Markdown), location, designation, heading, section_path, similarity, text
+                  (None for Markdown), location, designation, heading, section_path, similarity, text;
+                  the top_k search results first, then any added by section reference, which also have
+                  added_from (the tag of the passage that referenced them) and reference ("Section N")
     cited_tags    tags the released answer cites (read by source_tags()), in order of first appearance
     citations     the released answer's cited tags that name a retrieved passage, with document, page,
                   location, heading
@@ -767,8 +838,10 @@ def _answer(question: str, collection: dict, system: str, client, top_k: int, in
               "stop_reason": None, "collection": collection_info(collection), "withheld": False,
               "usage": None, "sources": [], "cited_tags": [], "citations": [], "unknown_tags": [], "warnings": []}
     hits = retrieve(question, top_k, collection)
+    hits += section_references(question, hits, collection)
     result["sources"] = hits
-    state["sources"] = [{k: h[k] for k in ("tag", "chunk_id", "doc_id", "location")} for h in hits]
+    state["sources"] = [{**{k: h[k] for k in ("tag", "chunk_id", "doc_id", "location")},
+                         **({"added_from": h["added_from"]} if h.get("added_from") else {})} for h in hits]
     if not hits:
         result["answer"] = "No passages were retrieved, so the question wasn't sent to Claude."
         result["warnings"].append("No passages were retrieved.")
