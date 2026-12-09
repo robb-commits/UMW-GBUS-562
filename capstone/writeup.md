@@ -14,7 +14,7 @@ How it developed:
 6. **Retrieval improvement.** Reviewing the fair-use answer against the full document, I found that retrieval had missed a needed section. I added bounded section-reference expansion (see Reflection, and [failure-analysis.md](failure-analysis.md)).
 7. **Audience clarification.** I revised the system prompt to name faculty and staff as the users, and to say that questions about student requirements are in scope.
 
-The log now holds 22 completed runs covering 13 distinct questions.
+The log holds 26 completed request records covering 14 distinct input strings, including two differently worded questions about uploading student names.
 
 ## Why This Approach
 
@@ -43,7 +43,7 @@ Human oversight: Draft-only. The assistant produces a draft answer with its sour
 
 Who uses it: Faculty and staff of a school, such as teachers, advisors, administrators and support staff, who need to interpret policies on AI use, assignment levels and copyright. The estimate is 25 faculty and staff making about one request each per week.
 
-Problem: A faculty or staff member who needs a policy answer has to find the right document, search several sections and interpret them, often while a student or colleague waits. The alternative is asking an administrator. I haven't measured how much time this takes or what it costs.
+Problem: Each policy lookup consumes faculty or staff time locating the correct document, searching relevant sections, and interpreting the guidance. Unclear answers can also require an administrator's time or lead to mistaken policy decisions. These costs have not been measured.
 
 Model: `claude-sonnet-5` is the final prototype's model. It's the application's current default, and it produced the reviewed retrieval-fix run (f2f89a7f) and the faculty-facing example run (1999ee71).
 
